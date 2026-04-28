@@ -423,6 +423,11 @@ class TransformerConfig(ModelParallelConfig):
     "core_attn", "mlp", "moe", and "shared_experts" use normal checkpointing.
     """
 
+    recompute_modules_layers: Optional[List[int]] = None
+    """If set, restrict selective recomputation (configured via recompute_modules) to these
+    1-based global layer indices. Only valid when recompute_granularity == 'selective'.
+    Default None applies selective recomputation to all layers."""
+
     ####################
     # fp8 related
     ####################
@@ -906,6 +911,13 @@ class TransformerConfig(ModelParallelConfig):
     min_offloaded_tensor_size: int = 1024 * 1024
     """The minimum size of the tensor to be offloaded."""
 
+    def is_layer_in_recompute_set(self, layer_number: int) -> bool:
+        """Return True if selective recomputation should be applied at this 1-based global
+        layer number. Always True when no per-layer filter is configured."""
+        if self.recompute_modules_layers is None:
+            return True
+        return layer_number in self.recompute_modules_layers
+
     def __post_init__(self):
         """Python dataclass method that is used to modify attributes after initialization.
         See https://docs.python.org/3/library/dataclasses.html#post-init-processing for more
@@ -1251,6 +1263,20 @@ class TransformerConfig(ModelParallelConfig):
                             "transformer-engine>=2.6.0dev0, "
                             f"but your version is {get_te_version()}."
                         )
+
+        if self.recompute_modules_layers is not None:
+            if self.recompute_granularity != "selective":
+                raise ValueError(
+                    "recompute_modules_layers is only valid when "
+                    "recompute_granularity == 'selective'."
+                )
+            for layer_idx in self.recompute_modules_layers:
+                if not isinstance(layer_idx, int) or layer_idx < 1 or layer_idx > self.num_layers:
+                    raise ValueError(
+                        f"recompute_modules_layers entry {layer_idx} is out of range; "
+                        f"expected 1-based indices in [1, {self.num_layers}]."
+                    )
+            self.recompute_modules_layers = sorted(set(self.recompute_modules_layers))
 
         if self.moe_layer_recompute:
             warnings.warn(

@@ -154,10 +154,12 @@ class MoELayer(BaseMoELayer):
             config.recompute_granularity == 'selective'
             and "moe" in config.recompute_modules
             and config.cuda_graph_impl != 'local'
+            and config.is_layer_in_recompute_set(self.layer_number)
         )
         self.shared_experts_recompute = (
             config.recompute_granularity == 'selective'
             and "shared_experts" in config.recompute_modules
+            and config.is_layer_in_recompute_set(self.layer_number)
         )
 
         self.tp_group = pg_collection.tp
@@ -226,6 +228,16 @@ class MoELayer(BaseMoELayer):
             self.config,
             pg_collection=pg_collection,
         )
+        # Per-layer gating: experts construct their activation_recompute flag from the global
+        # config and have no knowledge of layer_number, so override it here when this layer is
+        # excluded from the per-layer recompute set.
+        if (
+            config.recompute_granularity == 'selective'
+            and "moe_act" in config.recompute_modules
+            and not config.is_layer_in_recompute_set(self.layer_number)
+            and hasattr(self.experts, 'activation_recompute')
+        ):
+            self.experts.activation_recompute = False
 
         # Initialize shared experts
         if self.use_shared_expert:

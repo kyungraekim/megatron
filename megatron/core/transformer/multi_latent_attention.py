@@ -119,6 +119,7 @@ class MultiLatentAttention(Attention):
         self.recompute_up_proj = (
             self.config.recompute_granularity == 'selective'
             and "mla_up_proj" in self.config.recompute_modules
+            and self.config.is_layer_in_recompute_set(self.layer_number)
         )
         self.qkv_up_checkpoint = None
 

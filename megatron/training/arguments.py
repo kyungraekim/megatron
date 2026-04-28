@@ -901,6 +901,11 @@ def validate_args(args, defaults={}):
             'recompute method is not yet supported for ' \
             'selective recomputing granularity'
 
+    if getattr(args, 'recompute_modules_layers', None) is not None:
+        assert args.recompute_granularity == 'selective', \
+            '--recompute-modules-layers is only valid with ' \
+            '--recompute-granularity selective.'
+
     # disable sequence parallelism when tp=1
     # to avoid change in numerics when
     # sequence_parallelism is enabled.

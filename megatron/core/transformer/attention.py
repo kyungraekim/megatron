@@ -328,6 +328,7 @@ class Attention(MegatronModule, ABC):
         self.checkpoint_core_attention = (
             self.config.recompute_granularity == 'selective'
             and "core_attn" in self.config.recompute_modules
+            and self.config.is_layer_in_recompute_set(self.layer_number)
         )
 
         self.offload_qkv_linear = (

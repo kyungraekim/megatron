@@ -144,6 +144,56 @@ class TestParallelTransformerBlock:
         assert hidden_states.shape[1] == micro_batch_size
         assert hidden_states.shape[2] == config.hidden_size
 
+    def test_recompute_modules_layers(self):
+        config = TransformerConfig(
+            num_layers=4,
+            hidden_size=64,
+            num_attention_heads=4,
+            use_cpu_initialization=True,
+            recompute_granularity='selective',
+            recompute_modules=['mlp', 'core_attn'],
+            recompute_modules_layers=[2, 4],
+        )
+        block = TransformerBlock(config, get_gpt_layer_with_transformer_engine_spec())
+        # 1-based global layer numbers; only layers 2 and 4 should recompute
+        assert block.layers[0].layer_number == 1
+        assert block.layers[0].recompute_mlp is False
+        assert block.layers[0].self_attention.checkpoint_core_attention is False
+        assert block.layers[1].layer_number == 2
+        assert block.layers[1].recompute_mlp is True
+        assert block.layers[1].self_attention.checkpoint_core_attention is True
+        assert block.layers[2].layer_number == 3
+        assert block.layers[2].recompute_mlp is False
+        assert block.layers[2].self_attention.checkpoint_core_attention is False
+        assert block.layers[3].layer_number == 4
+        assert block.layers[3].recompute_mlp is True
+        assert block.layers[3].self_attention.checkpoint_core_attention is True
+
+    def test_recompute_modules_layers_invalid_index(self):
+        with pytest.raises(ValueError, match="recompute_modules_layers entry"):
+            TransformerConfig(
+                num_layers=4,
+                hidden_size=64,
+                num_attention_heads=4,
+                use_cpu_initialization=True,
+                recompute_granularity='selective',
+                recompute_modules=['mlp'],
+                recompute_modules_layers=[5],
+            )
+
+    def test_recompute_modules_layers_requires_selective(self):
+        with pytest.raises(ValueError, match="recompute_modules_layers is only valid"):
+            TransformerConfig(
+                num_layers=4,
+                hidden_size=64,
+                num_attention_heads=4,
+                use_cpu_initialization=True,
+                recompute_granularity='full',
+                recompute_method='block',
+                recompute_num_layers=2,
+                recompute_modules_layers=[1, 2],
+            )
+
 
 class TestPipelineParallelTransformerBlock:
     @pytest.mark.parametrize(

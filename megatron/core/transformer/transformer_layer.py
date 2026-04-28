@@ -379,7 +379,9 @@ class TransformerLayer(GraphableMegatronModule, BaseTransformerLayer):
         self.recompute_input_layernorm = False
         self.recompute_pre_mlp_layernorm = False
         self.recompute_mlp = False
-        if self.config.recompute_granularity == 'selective':
+        if self.config.recompute_granularity == 'selective' and (
+            self.config.is_layer_in_recompute_set(self.layer_number)
+        ):
             if "layernorm" in self.config.recompute_modules:
                 if not isinstance(self.input_layernorm, IdentityOp):
                     self.recompute_input_layernorm = True
@@ -1267,6 +1269,7 @@ class MoETransformerLayer(TransformerLayer):
                 self.config.recompute_granularity == 'selective'
                 and "moe" in self.config.recompute_modules
                 and self.config.cuda_graph_impl == "local"
+                and self.config.is_layer_in_recompute_set(self.layer_number)
             )
 
             self.use_partial_cudagraphs = True
