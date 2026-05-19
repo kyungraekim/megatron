@@ -2,7 +2,7 @@
 
 """Run a single forward pass through a GPT model and save the output logits.
 
-Usage (single GPU):
+Usage – GPT2BPE tokenizer (single GPU):
     python tools/forward_logits.py \
         --load /path/to/checkpoint \
         --tokenizer-type GPT2BPETokenizer \
@@ -14,7 +14,23 @@ Usage (single GPU):
         --prompts "Hello, world!" "The sky is" \
         --output-path logits.pt
 
-Usage (multi-GPU with torchrun):
+Usage – HuggingFace tokenizer (e.g. LLaMA / Mistral):
+    python tools/forward_logits.py \
+        --load /path/to/checkpoint \
+        --tokenizer-type HuggingFaceTokenizer \
+        --tokenizer-model /path/to/hf/tokenizer \
+        --num-layers 32 --hidden-size 4096 --num-attention-heads 32 \
+        --max-position-embeddings 4096 \
+        --micro-batch-size 1 \
+        --prompts "Hello, world!" \
+        --output-path logits.pt
+
+    # Add --trust-remote-code for custom model tokenizers.
+    # Add --legacy-tokenizer to use the legacy tokenizer stack;
+    # the new core stack (default) does NOT prepend BOS automatically —
+    # use --tokenizer-hf-include-special-tokens if you need BOS added.
+
+Usage – multi-GPU with torchrun:
     torchrun --nproc_per_node=4 tools/forward_logits.py \
         --tensor-model-parallel-size 2 \
         --pipeline-model-parallel-size 2 \
@@ -38,6 +54,9 @@ from functools import partial
 
 from megatron.core import mpu
 from megatron.core.inference.communication_utils import broadcast_from_last_pipeline_stage
+from megatron.core.tokenizers.text.utils.build_tokenizer import (
+    build_tokenizer as build_core_tokenizer,
+)
 from megatron.training import get_args, get_model, get_tokenizer, print_rank_0
 from megatron.training.checkpointing import load_checkpoint
 from megatron.training.initialize import initialize_megatron
@@ -70,7 +89,16 @@ def _add_forward_logits_args(parser):
 # Input preparation
 # ---------------------------------------------------------------------------
 
-def _build_inputs(tokens_list: list, device: torch.device):
+def _get_pad_id(tokenizer) -> int:
+    """Return a safe padding token ID from any Megatron tokenizer type."""
+    for attr in ("pad", "pad_id", "eod", "eos_token_id"):
+        val = getattr(tokenizer, attr, None)
+        if val is not None:
+            return int(val)
+    return 0
+
+
+def _build_inputs(tokens_list: list, pad_id: int, device: torch.device):
     """Right-pad token lists to equal length and build position ids.
 
     Returns:
@@ -78,7 +106,7 @@ def _build_inputs(tokens_list: list, device: torch.device):
         position_ids: LongTensor [B, T]
     """
     max_len = max(len(t) for t in tokens_list)
-    padded = [t + [0] * (max_len - len(t)) for t in tokens_list]
+    padded = [t + [pad_id] * (max_len - len(t)) for t in tokens_list]
     input_ids = torch.tensor(padded, dtype=torch.long, device=device)
     position_ids = (
         torch.arange(max_len, dtype=torch.long, device=device)
@@ -105,7 +133,17 @@ def main():
     )
 
     args = get_args()
-    tokenizer = get_tokenizer()
+
+    # Pick the tokenizer stack that matches how the checkpoint was trained.
+    # --legacy-tokenizer: classic megatron.training.tokenizer path
+    #   HuggingFaceTokenizer.tokenize() → calls HF __call__, BOS included by default
+    # default (new core): megatron.core.tokenizers path
+    #   HuggingFaceTokenizer.tokenize() → calls text_to_ids(), no BOS unless
+    #   --tokenizer-hf-include-special-tokens is passed
+    if args.legacy_tokenizer:
+        tokenizer = get_tokenizer()
+    else:
+        tokenizer = build_core_tokenizer(args)
 
     # ---- Build model and load checkpoint ------------------------------------
     model = get_model(partial(model_provider, gpt_builder), wrap_with_ddp=False)
@@ -123,7 +161,8 @@ def main():
 
     # ---- Forward pass -------------------------------------------------------
     device = torch.cuda.current_device()
-    input_ids, position_ids = _build_inputs(tokens_list, device)
+    pad_id = _get_pad_id(tokenizer)
+    input_ids, position_ids = _build_inputs(tokens_list, pad_id, device)
 
     # labels=None → model returns logits [B, T, padded_vocab_size] on the last
     # PP stage.  runtime_gather_output=True collects logits across TP shards.
